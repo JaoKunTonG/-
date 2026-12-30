@@ -57,7 +57,7 @@ class OverlayService : Service() {
             override fun run() {
                 updateInfo()
                 overlay.invalidate()
-                h.postDelayed(this, 60)
+                h.postDelayed(this, 100)
             }
         }.run()
     }
@@ -72,18 +72,21 @@ class OverlayService : Service() {
         val s = GameState
         val r = ShotCalculator.compute()
         infoRef?.text = if (r != null) {
-            "Drive:%d+%d\n%s · %s · %s\nเล็ง: %.2f° %s (%.1fy)\nแรงตี: %.1fy (%.2f%%)\nลม: %.0fm @ %.0f° (%.0f%%)\nสโลป: %.1f | D:%.1fy".format(
+            "Drive:%d+%d\n%s · %s\nเล็ง:%.2f° %s (%.1fy)\nตี:%.1fy (%.2f%%)\nลม:%.0fm@%.0f°(%d%%)\nD:%.1fy | %s".format(
                 CharacterConfig.baseDrive, CharacterConfig.lolo,
                 s.clubDef.name, s.shotType.label,
-                if (s.powerShotMode == 0) "Normal" else "PS${s.powerShotMode}",
                 abs(r.aimAngleDeg), r.aimSideText, abs(r.lateralYd),
                 r.hitYd, r.powerPct,
-                s.windSpeed, s.windAngleDeg, s.windConfidence.toFloat(),
-                s.slope, s.targetDistanceYd
+                s.windSpeed, s.windAngleDeg, s.windConfidence,
+                s.targetDistanceYd,
+                s.captureStatus
             )
         } else {
-            "Drive:%d+%d\nรอข้อมูลจากจอ…\n%s".format(
-                CharacterConfig.baseDrive, CharacterConfig.lolo, s.ocrStatus
+            "Drive:%d+%d\n[D:%.1fy]\nCap:%s\nOCR:%s".format(
+                CharacterConfig.baseDrive, CharacterConfig.lolo,
+                s.targetDistanceYd,
+                s.captureStatus.take(28),
+                s.ocrStatus.take(32)
             )
         }
     }
@@ -93,7 +96,7 @@ class OverlayService : Service() {
             text = label
             textSize = 11f
             setTextColor(Color.WHITE)
-            setPadding(16, 10, 16, 10)
+            setPadding(14, 10, 14, 10)
             setBackgroundColor(Color.rgb(40, 70, 130))
             setOnClickListener {
                 onClick()
@@ -138,22 +141,24 @@ class OverlayService : Service() {
         ))
 
         root.addView(row(
-            makeBtn("Auto") {
-                GameState.autoPos = true
-                GameState.ballX = -1f
-                GameState.ballY = -1f
-                GameState.pinX = -1f
-                GameState.pinY = -1f
-            },
-            makeBtn("Ball") {
-                placeMode = "ball"
-                setTouchable(true)
-            },
-            makeBtn("Pin") {
-                placeMode = "pin"
-                setTouchable(true)
+            makeBtn("D+10") { GameState.targetDistanceYd += 10f },
+            makeBtn("D-10") { GameState.targetDistanceYd = maxOf(10f, GameState.targetDistanceYd - 10f) },
+            makeBtn("ไม้↻") {
+                GameState.clubDef = ClubData.next(GameState.clubDef)
+                GameState.clubName = GameState.clubDef.name
+                GameState.clubMaxYd = GameState.clubDef.baseRange
             },
             makeBtn("X") { stopSelf() }
+        ))
+
+        root.addView(row(
+            makeBtn("Auto") {
+                GameState.autoPos = true
+                GameState.ballX = -1f; GameState.ballY = -1f
+                GameState.pinX = -1f; GameState.pinY = -1f
+            },
+            makeBtn("Ball") { placeMode = "ball"; setTouchable(true) },
+            makeBtn("Pin") { placeMode = "pin"; setTouchable(true) }
         ))
 
         return root
@@ -188,14 +193,8 @@ class OverlayService : Service() {
             if (placeMode != null && e.action == MotionEvent.ACTION_DOWN) {
                 GameState.autoPos = false
                 when (placeMode) {
-                    "ball" -> {
-                        GameState.ballX = e.x
-                        GameState.ballY = e.y
-                    }
-                    "pin" -> {
-                        GameState.pinX = e.x
-                        GameState.pinY = e.y
-                    }
+                    "ball" -> { GameState.ballX = e.x; GameState.ballY = e.y }
+                    "pin" -> { GameState.pinX = e.x; GameState.pinY = e.y }
                 }
                 placeMode = null
                 setTouchable(false)
@@ -234,12 +233,7 @@ class OverlayService : Service() {
             canvas.drawLine(r.landX - 40, r.landY, r.landX + 40, r.landY, paint)
             canvas.drawLine(r.landX, r.landY - 40, r.landX, r.landY + 40, paint)
 
-            // แถบแรง %
-            val barX = 36f
-            val barY = 260f
-            val barW = 34f
-            val barH = 500f
-
+            val barX = 36f; val barY = 260f; val barW = 34f; val barH = 500f
             paint.style = Paint.Style.FILL
             paint.color = Color.argb(160, 0, 0, 0)
             canvas.drawRect(barX, barY, barX + barW, barY + barH, paint)
