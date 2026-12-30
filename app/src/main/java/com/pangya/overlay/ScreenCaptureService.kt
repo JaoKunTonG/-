@@ -15,6 +15,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.util.DisplayMetrics
@@ -34,9 +35,17 @@ class ScreenCaptureService : Service() {
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
-    private val handler = Handler(Looper.getMainLooper())
-    private var busy = false
+
+    private lateinit var workerThread: HandlerThread
+    private lateinit var worker: Handler
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var busyOcr = false
     private var displayManager: DisplayManager? = null
+
+    // สถานะสำหรับ Frame Diff
+    private var lastFrameHash: Int = 0
+    private var lastOcrTime: Long = 0
 
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
@@ -50,7 +59,7 @@ class ScreenCaptureService : Service() {
         override fun onDisplayRemoved(displayId: Int) {}
         override fun onDisplayChanged(displayId: Int) {
             if (displayId == Display.DEFAULT_DISPLAY && projection != null) {
-                handler.postDelayed({ recreateVirtualDisplay() }, 500)
+                mainHandler.postDelayed({ recreateVirtualDisplay() }, 400)
             }
         }
     }
@@ -66,6 +75,10 @@ class ScreenCaptureService : Service() {
             GameState.captureStatus = "ไม่ได้รับสิทธิ์จับภาพ"
             return START_NOT_STICKY
         }
+
+        workerThread = HandlerThread("PangyaCaptureWorker").also { it.start() }
+        worker = Handler(workerThread.looper)
+
         try {
             val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             projection = mgr.getMediaProjection(code, data)
@@ -80,10 +93,11 @@ class ScreenCaptureService : Service() {
                 GameState.captureStatus = "MediaProjection ถูกหยุด"
                 stopCapture()
             }
-        }, handler)
+        }, worker)
 
         displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
-        displayManager?.registerDisplayListener(displayListener, handler)
+        displayManager?.registerDisplayListener(displayListener, mainHandler)
+
         recreateVirtualDisplay()
         return START_STICKY
     }
@@ -94,8 +108,8 @@ class ScreenCaptureService : Service() {
         )
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
         val notif = Notification.Builder(this, "pangya_cap")
-            .setContentTitle("Pangya Overlay กำลังอ่านจอ")
-            .setContentText("อย่าปัดการแจ้งเตือนนี้ออก")
+            .setContentTitle("Pangya Overlay (Real-time)")
+            .setContentText("กำลังอ่านจอแบบเรียลไทม์")
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setOngoing(true)
             .build()
@@ -122,78 +136,141 @@ class ScreenCaptureService : Service() {
             val (w, h) = currentScreenSize()
             GameState.screenW = w
             GameState.screenH = h
-            GameState.captureStatus = "จับภาพ ${w}x${h}"
-            imageReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+            GameState.captureStatus = "จับภาพ ${w}x${h} (realtime)"
+            imageReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
             virtualDisplay = proj.createVirtualDisplay(
                 "PangyaCap", w, h, resources.displayMetrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                imageReader!!.surface, null, handler
+                imageReader!!.surface, null, worker
             )
-            loop()
+            startFastLoop()
+            startOcrLoop()
         } catch (e: Exception) {
             GameState.captureStatus = "สร้าง VirtualDisplay ไม่ได้: ${e.message}"
         }
     }
 
-    private fun loop() {
-        handler.postDelayed({
-            if (!busy) processLatest()
-            loop()
-        }, 700L)
+    // ─── ลูปเร็ว 180ms: ลม 360° + สโลป ───
+    private fun startFastLoop() {
+        val task = object : Runnable {
+            override fun run() {
+                try {
+                    fastProcess()
+                } catch (_: Exception) {}
+                worker.postDelayed(this, 180L)
+            }
+        }
+        worker.post(task)
     }
 
-    private fun processLatest() {
+    private fun fastProcess() {
         val img = imageReader?.acquireLatestImage() ?: return
         try {
-            val plane = img.planes[0]
-            val w = img.width
-            val h = img.height
-            val buffer = plane.buffer
-            val pixelStride = plane.pixelStride
-            val rowStride = plane.rowStride
-            val rowPadding = rowStride - pixelStride * w
-
-            val bmp = Bitmap.createBitmap(
-                w + rowPadding / pixelStride, h, Bitmap.Config.ARGB_8888
-            )
-            bmp.copyPixelsFromBuffer(buffer)
-            val clean = Bitmap.createBitmap(bmp, 0, 0, w, h)
-            val scaled = Bitmap.createScaledBitmap(clean, w / 2, h / 2, false)
+            val bmp = imageToBitmap(img)
+            val scaled = Bitmap.createScaledBitmap(bmp, bmp.width / 3, bmp.height / 3, false)
             bmp.recycle()
-            clean.recycle()
 
             detectWindAngle360(scaled)
             detectSlopeBall(scaled)
 
-            busy = true
+            if (!scaled.isRecycled) scaled.recycle()
+        } finally {
+            img.close()
+        }
+    }
+
+    // ─── ลูป OCR 700ms: ระยะ/ความสูง/ไม้ (ข้ามถ้าภาพไม่เปลี่ยน) ───
+    private fun startOcrLoop() {
+        val task = object : Runnable {
+            override fun run() {
+                if (!busyOcr) {
+                    try {
+                        ocrProcess()
+                    } catch (_: Exception) {}
+                }
+                worker.postDelayed(this, 700L)
+            }
+        }
+        worker.post(task)
+    }
+
+    private fun ocrProcess() {
+        val img = imageReader?.acquireLatestImage() ?: return
+        try {
+            val bmp = imageToBitmap(img)
+            val scaled = Bitmap.createScaledBitmap(bmp, bmp.width / 2, bmp.height / 2, false)
+            bmp.recycle()
+
+            // Frame diff: ถ้าภาพเหมือนเดิมภายใน 1.5 วิ ข้าม OCR
+            val hash = quickHash(scaled)
+            val now = System.currentTimeMillis()
+            if (hash == lastFrameHash && now - lastOcrTime < 1500L) {
+                scaled.recycle()
+                return
+            }
+            lastFrameHash = hash
+            lastOcrTime = now
+
+            busyOcr = true
             recognizer.process(InputImage.fromBitmap(scaled, 0))
                 .addOnSuccessListener { result -> parse(result) }
                 .addOnFailureListener { e ->
                     GameState.ocrStatus = "OCR fail: ${e.message}"
                 }
                 .addOnCompleteListener {
-                    busy = false
+                    busyOcr = false
                     if (!scaled.isRecycled) scaled.recycle()
                 }
-        } catch (e: Exception) {
-            busy = false
-            GameState.ocrStatus = "อ่านภาพ fail: ${e.message}"
         } finally {
             img.close()
         }
     }
 
-    // ── ตรวจจับลูกศรลม 360° จากมุมขวาล่าง ──
+    private fun imageToBitmap(img: android.media.Image): Bitmap {
+        val plane = img.planes[0]
+        val w = img.width
+        val h = img.height
+        val buffer = plane.buffer
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+        val rowPadding = rowStride - pixelStride * w
+
+        val bmp = Bitmap.createBitmap(
+            w + rowPadding / pixelStride, h, Bitmap.Config.ARGB_8888
+        )
+        bmp.copyPixelsFromBuffer(buffer)
+        val clean = Bitmap.createBitmap(bmp, 0, 0, w, h)
+        bmp.recycle()
+        return clean
+    }
+
+    private fun quickHash(bmp: Bitmap): Int {
+        val w = bmp.width
+        val h = bmp.height
+        var hash = 17
+        val stepX = (w / 16).coerceAtLeast(1)
+        val stepY = (h / 16).coerceAtLeast(1)
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                hash = hash * 31 + bmp.getPixel(x, y)
+                x += stepX
+            }
+            y += stepY
+        }
+        return hash
+    }
+
+    // ── ตรวจจับลูกศรลม 360° (เหมือนเดิม) ──
     private fun detectWindAngle360(bmp: Bitmap) {
         if (!GameState.autoWind) return
         val w = bmp.width
         val h = bmp.height
-
         val x0 = (w * 0.86f).toInt().coerceIn(0, w - 1)
         val x1 = (w * 0.998f).toInt().coerceIn(x0 + 1, w)
         val y0 = (h * 0.64f).toInt().coerceIn(0, h - 1)
         val y1 = (h * 0.97f).toInt().coerceIn(y0 + 1, h)
-
         val rw = x1 - x0
         val rh = y1 - y0
         if (rw <= 4 || rh <= 4) return
@@ -201,8 +278,8 @@ class ScreenCaptureService : Service() {
         val pixels = IntArray(rw * rh)
         bmp.getPixels(pixels, 0, rw, x0, y0, rw, rh)
 
-        val ptsX = ArrayList<Double>(600)
-        val ptsY = ArrayList<Double>(600)
+        val ptsX = ArrayList<Double>(400)
+        val ptsY = ArrayList<Double>(400)
         var sumX = 0.0
         var sumY = 0.0
 
@@ -214,15 +291,12 @@ class ScreenCaptureService : Service() {
             if (b > 140 && g > 70 && (b - r) > 45 && r < 140) {
                 val px = (i % rw).toDouble()
                 val py = (i / rw).toDouble()
-                ptsX.add(px)
-                ptsY.add(py)
-                sumX += px
-                sumY += py
+                ptsX.add(px); ptsY.add(py)
+                sumX += px; sumY += py
             }
         }
-
         val n = ptsX.size
-        if (n < 60) {
+        if (n < 50) {
             GameState.windDebug = "ไม่พบลูกศรลม (n=$n)"
             GameState.windConfidence = 0
             return
@@ -230,31 +304,19 @@ class ScreenCaptureService : Service() {
 
         val mx = sumX / n
         val my = sumY / n
-
-        var sxx = 0.0
-        var sxy = 0.0
-        var syy = 0.0
+        var sxx = 0.0; var sxy = 0.0; var syy = 0.0
         for (i in 0 until n) {
             val dx = ptsX[i] - mx
             val dy = ptsY[i] - my
-            sxx += dx * dx
-            sxy += dx * dy
-            syy += dy * dy
+            sxx += dx * dx; sxy += dx * dy; syy += dy * dy
         }
-
         val theta = 0.5 * atan2(2.0 * sxy, sxx - syy)
-        var vx = cos(theta)
-        var vy = sin(theta)
+        var vx = cos(theta); var vy = sin(theta)
 
-        val rcx = rw / 2.0
-        val rcy = rh / 2.0
-        val cdx = mx - rcx
-        val cdy = my - rcy
-        if (vx * cdx + vy * cdy < 0.0) {
-            vx = -vx
-            vy = -vy
+        val rcx = rw / 2.0; val rcy = rh / 2.0
+        if (vx * (mx - rcx) + vy * (my - rcy) < 0.0) {
+            vx = -vx; vy = -vy
         }
-
         val screenDeg = Math.toDegrees(atan2(vy, vx))
         val windDeg = ((90.0 - screenDeg) % 360.0 + 360.0) % 360.0
 
@@ -263,25 +325,21 @@ class ScreenCaptureService : Service() {
         GameState.windDebug = "ลม %.0f° (n=%d)".format(windDeg, n)
     }
 
-    // ── ตรวจจับความเอียงลูก (Slope/Break) จากมุมซ้ายล่าง ──
+    // ── ตรวจจับสโลป/ลูกเอียง (เหมือนเดิม) ──
     private fun detectSlopeBall(bmp: Bitmap) {
-        val w = bmp.width
-        val h = bmp.height
+        val w = bmp.width; val h = bmp.height
         val x0 = (w * 0.03f).toInt().coerceIn(0, w - 1)
         val x1 = (w * 0.22f).toInt().coerceIn(x0 + 1, w)
         val y0 = (h * 0.52f).toInt().coerceIn(0, h - 1)
         val y1 = (h * 0.92f).toInt().coerceIn(y0 + 1, h)
-        val rw = x1 - x0
-        val rh = y1 - y0
+        val rw = x1 - x0; val rh = y1 - y0
         if (rw < 8 || rh < 8) return
 
         val pixels = IntArray(rw * rh)
         bmp.getPixels(pixels, 0, rw, x0, y0, rw, rh)
 
-        var sumYBlue = 0.0
-        var cntBlue = 0
-        var sumYWhite = 0.0
-        var cntWhite = 0
+        var sumYBlue = 0.0; var cntBlue = 0
+        var sumYWhite = 0.0; var cntWhite = 0
 
         for (i in pixels.indices) {
             val c = pixels[i]
@@ -290,17 +348,13 @@ class ScreenCaptureService : Service() {
             val b = c and 0xFF
             val py = (i / rw).toDouble()
             if (b > 160 && g > 100 && r < 100) {
-                sumYBlue += py
-                cntBlue++
+                sumYBlue += py; cntBlue++
             } else if (r > 200 && g > 200 && b > 200) {
-                sumYWhite += py
-                cntWhite++
+                sumYWhite += py; cntWhite++
             }
         }
-
         if (cntBlue > 10 && cntWhite > 10) {
             val diff = (sumYBlue / cntBlue) - (sumYWhite / cntWhite)
-            // diff ใกล้ 0 = เรียบ, เบี่ยง = มีความเอียง
             GameState.slope = if (abs(diff) < 2.0) 0f else (diff / 5.0).toFloat()
         }
     }
@@ -332,37 +386,26 @@ class ScreenCaptureService : Service() {
                 RE_YD.matcher(text).let { m ->
                     while (m.find()) {
                         val v = m.group(1)?.toFloatOrNull() ?: continue
-                        if (v > 5f && cy < 0.45f && cx in 0.25f..0.75f) {
-                            topDistances.add(v)
-                        }
+                        if (v > 5f && cy < 0.45f && cx in 0.25f..0.75f) topDistances.add(v)
                     }
                 }
 
                 RE_M.matcher(text).let { m ->
                     while (m.find()) {
                         val v = m.group(1)?.toFloatOrNull() ?: continue
-                        if (cy < 0.45f && cx in 0.25f..0.75f && abs(v) < 100f) {
-                            elevations.add(v)
-                        } else if (cy > 0.65f && cx > 0.75f && v in 0.1f..30f) {
-                            windTextNum = v
-                        }
+                        if (cy < 0.45f && cx in 0.25f..0.75f && abs(v) < 100f) elevations.add(v)
+                        else if (cy > 0.65f && cx > 0.75f && v in 0.1f..30f) windTextNum = v
                     }
                 }
 
                 RE_CLUB.matcher(text).let { m ->
-                    if (m.find() && cy > 0.50f && cx < 0.35f) {
-                        clubText = m.group(1)?.uppercase()
-                    }
+                    if (m.find() && cy > 0.50f && cx < 0.35f) clubText = m.group(1)?.uppercase()
                 }
             }
         }
 
-        if (topDistances.isNotEmpty()) {
-            s.targetDistanceYd = topDistances.minOrNull() ?: topDistances[0]
-        }
-        if (elevations.isNotEmpty()) {
-            s.elevationM = elevations.minByOrNull { abs(it) } ?: 0f
-        }
+        if (topDistances.isNotEmpty()) s.targetDistanceYd = topDistances.minOrNull() ?: topDistances[0]
+        if (elevations.isNotEmpty()) s.elevationM = elevations.minByOrNull { abs(it) } ?: 0f
         windTextNum?.let { s.windSpeed = it }
         clubText?.let {
             s.clubName = it
@@ -371,28 +414,23 @@ class ScreenCaptureService : Service() {
         s.clubMaxYd = s.clubDef.baseRange
 
         s.ocrStatus = if (s.hasData()) {
-            "D=%.2fy S=%.2fm W=%.0fm@%.0f°".format(
+            "D=%.2fy S=%.2fm W=%.0fm@%.0f° (RT)".format(
                 s.targetDistanceYd, s.elevationM, s.windSpeed, s.windAngleDeg
             )
-        } else {
-            "รอหน้าเล็งธง"
-        }
+        } else "รอหน้าเล็งธง"
     }
 
     private fun stopCapture() {
-        virtualDisplay?.release()
-        virtualDisplay = null
-        imageReader?.close()
-        imageReader = null
+        virtualDisplay?.release(); virtualDisplay = null
+        imageReader?.close(); imageReader = null
     }
 
     override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
         displayManager?.unregisterDisplayListener(displayListener)
         stopCapture()
-        projection?.stop()
-        projection = null
+        projection?.stop(); projection = null
         recognizer.close()
+        if (::workerThread.isInitialized) workerThread.quitSafely()
         super.onDestroy()
     }
 }
