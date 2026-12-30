@@ -31,6 +31,7 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        CharacterConfig.load(this)
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
         overlay = OverlayView(this)
@@ -46,8 +47,7 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 20
-            y = 60
+            x = 20; y = 60
         })
 
         val h = Handler(Looper.getMainLooper())
@@ -68,109 +68,87 @@ class OverlayService : Service() {
 
     private fun updateInfo() {
         val s = GameState
-        infoRef?.text = "D:%.2fy S:%.2fm W:%.0f@%.0f°\n%s(%s) C%.2f\nSpin:%.0f Curve:%.0f Slope:%.1f\n%s".format(
-            s.targetDistanceYd, s.elevationM, s.windSpeed, s.windAngleDeg,
-            s.clubDef.name, s.shotType.label, s.clubDef.cValue,
-            s.spin, s.curve, s.slope,
-            s.ocrStatus
-        )
+        val r = ShotCalculator.compute()
+        infoRef?.text = if (r != null) {
+            "Drive:%d+%d\n%s · %s · %s\nเล็ง: %.2f° %s (%.1fy)\nแรงตี: %.1fy (%.2f%%)\nลม: %.0fm @ %.0f° (%.0f%%)\nสโลป: %.1f | D:%.1fy".format(
+                CharacterConfig.baseDrive, CharacterConfig.lolo,
+                s.clubDef.name, s.shotType.label,
+                if (s.powerShotMode == 0) "Normal" else "PS${s.powerShotMode}",
+                abs(r.aimAngleDeg), r.aimSideText, abs(r.lateralYd),
+                r.hitYd, r.powerPct,
+                s.windSpeed, s.windAngleDeg, s.windConfidence.toFloat(),
+                s.slope, s.targetDistanceYd
+            )
+        } else {
+            "Drive:%d+%d\nรอข้อมูลจากจอ…\n%s".format(
+                CharacterConfig.baseDrive, CharacterConfig.lolo, s.ocrStatus
+            )
+        }
     }
 
     private fun makeBtn(label: String, onClick: () -> Unit): TextView {
         return TextView(this).apply {
-            text = label
-            textSize = 11f
+            text = label; textSize = 11f
             setTextColor(Color.WHITE)
-            setPadding(18, 12, 18, 12)
+            setPadding(16, 10, 16, 10)
             setBackgroundColor(Color.rgb(40, 70, 130))
-            setOnClickListener {
-                onClick()
-                updateInfo()
-            }
+            setOnClickListener { onClick(); updateInfo() }
         }
     }
 
     private fun buildPanel(): LinearLayout {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.argb(210, 0, 0, 0))
-            setPadding(12, 12, 12, 12)
+            setBackgroundColor(Color.argb(215, 0, 0, 0))
+            setPadding(10, 10, 10, 10)
         }
-
         infoRef = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 10f
-            text = "กำลังเริ่ม…"
+            setTextColor(Color.WHITE); textSize = 10f; text = "กำลังเริ่ม…"
         }
         root.addView(infoRef)
 
-        fun row(vararg views: View): LinearLayout {
-            return LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                views.forEach { addView(it) }
-            }
+        fun row(vararg views: View) = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            views.forEach { addView(it) }
         }
 
-        // แถว 1: ลม
         root.addView(row(
             makeBtn("W+1") { GameState.windSpeed += 1f },
             makeBtn("W-1") { GameState.windSpeed = maxOf(0f, GameState.windSpeed - 1f) },
-            makeBtn("A+45") { GameState.windAngleDeg = (GameState.windAngleDeg + 45f) % 360f },
-            makeBtn("A-45") { GameState.windAngleDeg = (GameState.windAngleDeg - 45f + 360f) % 360f }
-        ))
-
-        // แถว 2: ไม้ + ช็อต
-        root.addView(row(
-            makeBtn("ไม้↻") {
-                GameState.clubDef = ClubData.next(GameState.clubDef)
-                GameState.clubName = GameState.clubDef.name
-                GameState.clubMaxYd = GameState.clubDef.baseRange
-            },
+            makeBtn("AutoW") { GameState.autoWind = !GameState.autoWind },
             makeBtn("ช็อต↻") {
                 val arr = ShotType.values()
-                val idx = arr.indexOf(GameState.shotType)
-                GameState.shotType = arr[(idx + 1) % arr.size]
-            },
+                GameState.shotType = arr[(arr.indexOf(GameState.shotType) + 1) % arr.size]
+            }
+        ))
+        root.addView(row(
+            makeBtn("Sp+") { GameState.spin = (GameState.spin + 1f).coerceAtMost(10f) },
+            makeBtn("Sp-") { GameState.spin = (GameState.spin - 1f).coerceAtLeast(-10f) },
+            makeBtn("Cv+") { GameState.curve = (GameState.curve + 1f).coerceAtMost(10f) },
+            makeBtn("Cv-") { GameState.curve = (GameState.curve - 1f).coerceAtLeast(-10f) }
+        ))
+        root.addView(row(
             makeBtn("Auto") {
                 GameState.autoPos = true
                 GameState.ballX = -1f; GameState.ballY = -1f
                 GameState.pinX = -1f; GameState.pinY = -1f
-            }
-        ))
-
-        // แถว 3: Spin / Curve / Slope
-        root.addView(row(
-            makeBtn("Sp+") { GameState.spin += 1f },
-            makeBtn("Sp-") { GameState.spin = maxOf(-10f, GameState.spin - 1f) },
-            makeBtn("Cv+") { GameState.curve += 1f },
-            makeBtn("Cv-") { GameState.curve = maxOf(-10f, GameState.curve - 1f) }
-        ))
-
-        root.addView(row(
-            makeBtn("Sl+") { GameState.slope += 0.5f },
-            makeBtn("Sl-") { GameState.slope = maxOf(-10f, GameState.slope - 0.5f) },
+            },
             makeBtn("Ball") { placeMode = "ball"; setTouchable(true) },
-            makeBtn("Pin") { placeMode = "pin"; setTouchable(true) }
-        ))
-
-        root.addView(row(
+            makeBtn("Pin") { placeMode = "pin"; setTouchable(true) },
             makeBtn("X") { stopSelf() }
         ))
-
         return root
     }
 
-    private fun fullLayoutParams(touchable: Boolean): WindowManager.LayoutParams {
-        return WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            (if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) or
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        )
-    }
+    private fun fullLayoutParams(touchable: Boolean) = WindowManager.LayoutParams(
+        WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        (if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+        PixelFormat.TRANSLUCENT
+    )
 
     private fun setTouchable(touchable: Boolean) {
         wm.updateViewLayout(overlay, fullLayoutParams(touchable))
@@ -231,11 +209,8 @@ class OverlayService : Service() {
             canvas.drawLine(r.landX - 40, r.landY, r.landX + 40, r.landY, paint)
             canvas.drawLine(r.landX, r.landY - 40, r.landX, r.landY + 40, paint)
 
-            val barX = 36f
-            val barY = 260f
-            val barW = 34f
-            val barH = 500f
-
+            // แถบแรง %
+            val barX = 36f; val barY = 260f; val barW = 34f; val barH = 500f
             paint.style = Paint.Style.FILL
             paint.color = Color.argb(160, 0, 0, 0)
             canvas.drawRect(barX, barY, barX + barW, barY + barH, paint)
@@ -250,8 +225,10 @@ class OverlayService : Service() {
             canvas.drawRect(barX + 3, barY + barH - fillH, barX + barW - 3, barY + barH - 3, paint)
 
             paint.color = Color.WHITE
-            paint.textSize = 48f
-            canvas.drawText("%.1f%%".format(pct), barX + 46, barY + barH, paint)
+            paint.textSize = 44f
+            canvas.drawText("%.2f%% (%.1fy)".format(pct, r.hitYd), barX + 46, barY + barH, paint)
+            paint.textSize = 38f
+            canvas.drawText("เล็ง %.2f° %s (%.1fy)".format(abs(r.aimAngleDeg), r.aimSideText, abs(r.lateralYd)), barX + 46, barY + barH + 46, paint)
         }
     }
 }
