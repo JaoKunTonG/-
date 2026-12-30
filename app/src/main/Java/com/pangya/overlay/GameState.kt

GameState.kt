@@ -22,7 +22,7 @@ object GameState {
     @Volatile var pinY: Float = -1f
     @Volatile var autoPos: Boolean = true
 
-    @Volatile var lastOcrText: String = ""
+    Volatile var lastOcrText: String = ""
 
     fun hasData(): Boolean = targetDistanceYd > 5f && clubMaxYd > 5f
 }
