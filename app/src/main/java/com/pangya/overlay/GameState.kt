@@ -6,8 +6,15 @@ object GameState {
 
     var targetDistanceYd: Float = 159.85f
     var elevationM: Float = 1.82f
+    var clubDef: ClubDef = ClubData.find("1W") ?: ClubData.clubs[0]
     var clubName: String = "2I"
     var clubMaxYd: Float = 163f
+
+    var shotType: ShotType = ShotType.NORMAL
+    var spin: Float = 0f
+    var curve: Float = 0f
+    var slope: Float = 0f
+    var groundPercent: Float = 100f
 
     var windSpeed: Float = 6f
     var windAngleDeg: Float = 0f
