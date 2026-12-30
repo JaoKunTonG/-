@@ -32,9 +32,6 @@ class OverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val dm = resources.displayMetrics
-        GameState.screenW = dm.widthPixels
-        GameState.screenH = dm.heightPixels
 
         overlay = OverlayView(this)
         wm.addView(overlay, fullLayoutParams(false))
@@ -49,8 +46,8 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 24
-            y = 120
+            x = 20
+            y = 80
         })
 
         val h = Handler(Looper.getMainLooper())
@@ -58,7 +55,7 @@ class OverlayService : Service() {
             override fun run() {
                 updateInfo()
                 overlay.invalidate()
-                h.postDelayed(this, 50)
+                h.postDelayed(this, 60)
             }
         }.run()
     }
@@ -71,9 +68,11 @@ class OverlayService : Service() {
 
     private fun updateInfo() {
         val s = GameState
-        infoRef?.text = "D:%.2fy  S:%.2fm  W:%.0f@%.0f°\nคลับ:%s(%.0fy)".format(
+        infoRef?.text = "D:%.2fy S:%.2fm W:%.0f@%.0f°\n%s(%.0fy)\n%s\n%s".format(
             s.targetDistanceYd, s.elevationM, s.windSpeed, s.windAngleDeg,
-            s.clubName, s.clubMaxYd
+            s.clubName, s.clubMaxYd,
+            s.captureStatus,
+            s.ocrStatus
         )
     }
 
@@ -82,7 +81,7 @@ class OverlayService : Service() {
             text = label
             textSize = 12f
             setTextColor(Color.WHITE)
-            setPadding(26, 18, 26, 18)
+            setPadding(24, 18, 24, 18)
             setBackgroundColor(Color.rgb(40, 70, 130))
             setOnClickListener {
                 onClick()
@@ -94,13 +93,13 @@ class OverlayService : Service() {
     private fun buildPanel(): LinearLayout {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.argb(200, 0, 0, 0))
-            setPadding(16, 16, 16, 16)
+            setBackgroundColor(Color.argb(210, 0, 0, 0))
+            setPadding(14, 14, 14, 14)
         }
 
         infoRef = TextView(this).apply {
             setTextColor(Color.WHITE)
-            textSize = 12f
+            textSize = 11f
             text = "กำลังเริ่ม…"
         }
         root.addView(infoRef)
@@ -120,14 +119,8 @@ class OverlayService : Service() {
         ))
 
         root.addView(row(
-            makeBtn("Ball") {
-                placeMode = "ball"
-                setTouchable(true)
-            },
-            makeBtn("Pin") {
-                placeMode = "pin"
-                setTouchable(true)
-            },
+            makeBtn("Ball") { placeMode = "ball"; setTouchable(true) },
+            makeBtn("Pin") { placeMode = "pin"; setTouchable(true) },
             makeBtn("Auto") {
                 GameState.autoPos = true
                 GameState.ballX = -1f
@@ -159,6 +152,14 @@ class OverlayService : Service() {
 
     inner class OverlayView(ctx: Context) : View(ctx) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w > 0 && h > 0) {
+                GameState.screenW = w
+                GameState.screenH = h
+            }
+        }
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
             if (placeMode != null && e.action == MotionEvent.ACTION_DOWN) {
@@ -211,9 +212,9 @@ class OverlayService : Service() {
             canvas.drawLine(r.landX, r.landY - 40, r.landX, r.landY + 40, paint)
 
             val barX = 36f
-            val barY = 420f
+            val barY = 260f
             val barW = 34f
-            val barH = 420f
+            val barH = 500f
 
             paint.style = Paint.Style.FILL
             paint.color = Color.argb(160, 0, 0, 0)
@@ -229,23 +230,8 @@ class OverlayService : Service() {
             canvas.drawRect(barX + 3, barY + barH - fillH, barX + barW - 3, barY + barH - 3, paint)
 
             paint.color = Color.WHITE
-            paint.textSize = 52f
-            canvas.drawText("%.1f%%".format(pct), barX + 50, barY + barH, paint)
-
-            paint.textSize = 38f
-            canvas.drawText(
-                "ตี:%.1fy | เล็ง:%+.2fyd | แรง:%.1f%%".format(r.hitYd, r.aimOffsetYd, r.powerPct),
-                60f, 100f, paint
-            )
-
-            paint.textSize = 30f
-            canvas.drawText(
-                "ไม้:%s(%.0fy) สูง:%.2fm ลม:%.0f@%.0f°".format(
-                    GameState.clubName, GameState.clubMaxYd,
-                    GameState.elevationM, GameState.windSpeed, GameState.windAngleDeg
-                ),
-                60f, 155f, paint
-            )
+            paint.textSize = 48f
+            canvas.drawText("%.1f%%".format(pct), barX + 46, barY + barH, paint)
         }
     }
 }
