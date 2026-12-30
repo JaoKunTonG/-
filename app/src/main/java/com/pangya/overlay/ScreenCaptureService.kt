@@ -4,7 +4,6 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
@@ -40,14 +39,14 @@ class ScreenCaptureService : Service() {
 
     private val RE_YD = Pattern.compile("(\\d+(?:\\.\\d+)?)\\s*y", Pattern.CASE_INSENSITIVE)
     private val RE_M = Pattern.compile("(-?\\d+(?:\\.\\d+)?)\\s*m\\b", Pattern.CASE_INSENSITIVE)
-    private val RE_CLUB = Pattern.compile("^\\s*(\\d+)\\s*([IWi])\\s*$", Pattern.CASE_INSENSITIVE)
+    private val RE_CLUB = Pattern.compile("\\b(1W|2W|3W|2I|3I|4I|5I|6I|7I|8I|9I|PW|SW)\\b", Pattern.CASE_INSENSITIVE)
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {}
         override fun onDisplayRemoved(displayId: Int) {}
         override fun onDisplayChanged(displayId: Int) {
             if (displayId == Display.DEFAULT_DISPLAY && projection != null) {
-                handler.postDelayed({ recreateVirtualDisplay() }, 400)
+                handler.postDelayed({ recreateVirtualDisplay() }, 500)
             }
         }
     }
@@ -56,30 +55,37 @@ class ScreenCaptureService : Service() {
 
     @Suppress("DEPRECATION")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // ต้อง startForeground ก่อน getMediaProjection เสมอ (Android 14+)
+        startFg()
+
         val code = intent?.getIntExtra("resultCode", -1) ?: -1
         val data: Intent? = intent?.getParcelableExtra("data")
 
-        if (code != -1 && data != null) {
+        if (code == -1 || data == null) {
+            GameState.captureStatus = "ไม่ได้รับสิทธิ์จับภาพ"
+            return START_NOT_STICKY
+        }
+
+        try {
             val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             projection = mgr.getMediaProjection(code, data)
             GameState.captureStatus = "ได้รับสิทธิ์จับภาพแล้ว"
-        } else {
-            GameState.captureStatus = "ไม่ได้ resultCode/data"
+        } catch (e: Exception) {
+            GameState.captureStatus = "getMediaProjection fail: ${e.message}"
+            return START_NOT_STICKY
         }
 
-        startFg()
+        projection?.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                GameState.captureStatus = "MediaProjection ถูกหยุด"
+                stopCapture()
+            }
+        }, handler)
+
         displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
         displayManager?.registerDisplayListener(displayListener, handler)
 
-        if (projection != null) {
-            projection?.registerCallback(object : MediaProjection.Callback() {
-                override fun onStop() {
-                    GameState.captureStatus = "MediaProjection ถูกหยุด"
-                    stopCapture()
-                }
-            }, handler)
-            recreateVirtualDisplay()
-        }
+        recreateVirtualDisplay()
         return START_STICKY
     }
 
@@ -138,7 +144,7 @@ class ScreenCaptureService : Service() {
         handler.postDelayed({
             if (!busy) processLatest()
             loop()
-        }, 800L)
+        }, 700L)
     }
 
     private fun processLatest() {
@@ -181,14 +187,14 @@ class ScreenCaptureService : Service() {
 
     private fun parse(result: com.google.mlkit.vision.text.Text) {
         val s = GameState
-        val full = result.text
-        s.lastOcrText = full
+        s.lastOcrText = result.text
 
-        val ydItems = ArrayList<Pair<Float, Float>>() // value, cy
-        val elevItems = ArrayList<Float>()
-        var clubName: String? = null
-        var clubBottom: Float? = null
-        var windNum: Float? = null
+        val topDistances = ArrayList<Float>()
+        val bottomBarDistances = ArrayList<Float>()
+        val elevations = ArrayList<Float>()
+        var clubText: String? = null
+        var windBottomRight: Float? = null
+        var clubLeftBottom: Float? = null
 
         for (block in result.textBlocks) {
             for (line in block.lines) {
@@ -197,67 +203,86 @@ class ScreenCaptureService : Service() {
                 val cx = (bb.left + bb.right) / 2f / s.screenW
                 val cy = (bb.top + bb.bottom) / 2f / s.screenH
 
+                // ระยะ y
                 RE_YD.matcher(text).let { m ->
                     while (m.find()) {
                         val v = m.group(1)?.toFloatOrNull() ?: continue
-                        if (v > 5f) {
-                            // เก็บค่าที่อยู่โซนบนกลางจอ (ระยะเป้าหมาย / ระยะไม้)
-                            if (cy < 0.45f && cx in 0.25f..0.75f) {
-                                ydItems.add(v to cy)
-                            }
-                            // โซนซ้ายล่าง (ระยะเต็มไม้)
-                            if (cy > 0.6f && cx < 0.35f) {
-                                clubBottom = v
-                            }
+                        if (v <= 5f) continue
+                        if (cy < 0.45f && cx in 0.30f..0.70f) {
+                            topDistances.add(v)
+                        } else if (cy > 0.60f) {
+                            bottomBarDistances.add(v)
+                            if (cx < 0.30f) clubLeftBottom = v
                         }
                     }
                 }
 
+                // ความสูง m และ ลม m
                 RE_M.matcher(text).let { m ->
                     while (m.find()) {
                         val v = m.group(1)?.toFloatOrNull() ?: continue
-                        if (cy < 0.4f && cx in 0.25f..0.75f && abs(v) < 80f) {
-                            elevItems.add(v)
-                        } else if (cy > 0.65f && cx > 0.75f && v in 0.5f..25f) {
-                            windNum = v
+                        if (cy < 0.45f && cx in 0.30f..0.70f && abs(v) < 80f) {
+                            elevations.add(v)
+                        } else if (cy > 0.65f && cx > 0.75f && v in 0.1f..30f) {
+                            windBottomRight = v
                         }
                     }
                 }
 
+                // ชื่อไม้
                 RE_CLUB.matcher(text).let { m ->
-                    if (m.find() && cy > 0.6f && cx < 0.35f) {
-                        clubName = (m.group(1) ?: "") + (m.group(2)?.uppercase() ?: "")
+                    if (m.find() && cy > 0.50f && cx < 0.35f) {
+                        clubText = m.group(1)?.uppercase()
                     }
                 }
             }
         }
 
-        // ระยะบนจอ: ตัวบนสุดคือระยะไม้ (163.00y) ตัวถัดมาคือเป้าหมาย (159.85y)
-        if (ydItems.isNotEmpty()) {
-            ydItems.sortBy { it.second }
-            if (ydItems.size >= 2) {
-                s.clubMaxYd = ydItems[0].first
-                s.targetDistanceYd = ydItems[1].first
-            } else {
-                s.targetDistanceYd = ydItems[0].first
-            }
+        // ระยะหลุม: ตัวที่อยู่บนจอกลาง (ถ้ามี 2 ตัว ตัวที่ใกล้ธง/น้อยกว่าคือระยะถึงหลุม)
+        if (topDistances.isNotEmpty()) {
+            s.targetDistanceYd = topDistances.minOrNull() ?: topDistances[0]
+        } else {
+            s.targetDistanceYd = 0f
         }
 
-        clubBottom?.let { s.clubMaxYd = it }
-        if (elevItems.isNotEmpty()) {
-            s.elevationM = elevItems.minByOrNull { abs(it) } ?: s.elevationM
+        // ระยะเต็มไม้: เอาค่ามากสุดจากแถบสเกลด้านล่าง หรือค่าซ้ายล่าง
+        val bottomMax = bottomBarDistances.maxOrNull()
+        if (bottomMax != null && bottomMax > 20f) {
+            s.clubMaxYd = bottomMax
+        } else if (clubLeftBottom != null) {
+            s.clubMaxYd = clubLeftBottom!!
         }
-        clubName?.let { s.clubName = it }
-        windNum?.let { s.windSpeed = it }
 
-        s.ocrStatus = "OCR OK | D=%.2f S=%.2f W=%.1f".format(
-            s.targetDistanceYd, s.elevationM, s.windSpeed
-        )
+        // ความสูงหลุม
+        if (elevations.isNotEmpty()) {
+            s.elevationM = elevations.minByOrNull { abs(it) } ?: 0f
+        } else {
+            s.elevationM = 0f
+        }
+
+        // ลม (จากมุมขวาล่าง)
+        windBottomRight?.let { s.windSpeed = it }
+
+        // ไม้
+        clubText?.let {
+            s.clubName = it
+            ClubData.find(it)?.let { def -> s.clubDef = def }
+        }
+
+        s.ocrStatus = if (s.hasData()) {
+            "OCR OK: D=%.2f S=%.2f W=%.1f C=%s(%.0f)".format(
+                s.targetDistanceYd, s.elevationM, s.windSpeed, s.clubName, s.clubMaxYd
+            )
+        } else {
+            "ไม่พบเป้าหมาย (รอหน้าเล็งธง)"
+        }
     }
 
     private fun stopCapture() {
-        virtualDisplay?.release(); virtualDisplay = null
-        imageReader?.close(); imageReader = null
+        virtualDisplay?.release()
+        virtualDisplay = null
+        imageReader?.close()
+        imageReader = null
     }
 
     override fun onDestroy() {
