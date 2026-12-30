@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
@@ -18,6 +19,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.DisplayMetrics
+import android.view.Display
 import android.view.WindowManager
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -32,13 +34,23 @@ class ScreenCaptureService : Service() {
     private var imageReader: ImageReader? = null
     private val handler = Handler(Looper.getMainLooper())
     private var busy = false
+    private var displayManager: DisplayManager? = null
 
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
     private val RE_YD = Pattern.compile("(\\d+(?:\\.\\d+)?)\\s*y", Pattern.CASE_INSENSITIVE)
     private val RE_M = Pattern.compile("(-?\\d+(?:\\.\\d+)?)\\s*m\\b", Pattern.CASE_INSENSITIVE)
     private val RE_CLUB = Pattern.compile("^\\s*(\\d+)\\s*([IWi])\\s*$", Pattern.CASE_INSENSITIVE)
-    private val RE_PURE_NUM = Pattern.compile("^\\s*(\\d+(?:\\.\\d+)?)\\s*$")
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY && projection != null) {
+                handler.postDelayed({ recreateVirtualDisplay() }, 400)
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -46,21 +58,40 @@ class ScreenCaptureService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val code = intent?.getIntExtra("resultCode", -1) ?: -1
         val data: Intent? = intent?.getParcelableExtra("data")
-        startForegroundNotification()
-        if (code != -1 && data != null) startCapture(code, data)
+
+        if (code != -1 && data != null) {
+            val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            projection = mgr.getMediaProjection(code, data)
+            GameState.captureStatus = "ได้รับสิทธิ์จับภาพแล้ว"
+        } else {
+            GameState.captureStatus = "ไม่ได้ resultCode/data"
+        }
+
+        startFg()
+        displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
+        displayManager?.registerDisplayListener(displayListener, handler)
+
+        if (projection != null) {
+            projection?.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    GameState.captureStatus = "MediaProjection ถูกหยุด"
+                    stopCapture()
+                }
+            }, handler)
+            recreateVirtualDisplay()
+        }
         return START_STICKY
     }
 
-    private fun startForegroundNotification() {
+    private fun startFg() {
         val ch = NotificationChannel(
-            "pangya_cap",
-            "Pangya Capture",
-            NotificationManager.IMPORTANCE_LOW
+            "pangya_cap", "Pangya Capture", NotificationManager.IMPORTANCE_LOW
         )
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
 
         val notif = Notification.Builder(this, "pangya_cap")
             .setContentTitle("Pangya Overlay กำลังอ่านจอ")
+            .setContentText("อย่าปัดการแจ้งเตือนนี้ออก")
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setOngoing(true)
             .build()
@@ -72,34 +103,35 @@ class ScreenCaptureService : Service() {
         }
     }
 
-    private fun startCapture(code: Int, data: Intent) {
-        stopCapture()
-        val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        projection = mgr.getMediaProjection(code, data)
-        projection?.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() { stopCapture() }
-        }, handler)
-
+    private fun currentScreenSize(): Pair<Int, Int> {
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
         val dm = DisplayMetrics()
         @Suppress("DEPRECATION")
         wm.defaultDisplay.getRealMetrics(dm)
-        val w = dm.widthPixels
-        val h = dm.heightPixels
+        return dm.widthPixels to dm.heightPixels
+    }
 
-        GameState.screenW = w
-        GameState.screenH = h
+    private fun recreateVirtualDisplay() {
+        val proj = projection ?: return
+        try {
+            virtualDisplay?.release()
+            imageReader?.close()
 
-        imageReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
-        virtualDisplay = projection?.createVirtualDisplay(
-            "PangyaCap",
-            w, h, dm.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader!!.surface,
-            null,
-            handler
-        )
-        loop()
+            val (w, h) = currentScreenSize()
+            GameState.screenW = w
+            GameState.screenH = h
+            GameState.captureStatus = "จับภาพ ${w}x${h}"
+
+            imageReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+            virtualDisplay = proj.createVirtualDisplay(
+                "PangyaCap", w, h, resources.displayMetrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader!!.surface, null, handler
+            )
+            loop()
+        } catch (e: Exception) {
+            GameState.captureStatus = "สร้าง VirtualDisplay ไม่ได้: ${e.message}"
+        }
     }
 
     private fun loop() {
@@ -131,42 +163,52 @@ class ScreenCaptureService : Service() {
 
             busy = true
             recognizer.process(InputImage.fromBitmap(scaled, 0))
-                .addOnSuccessListener { result -> parse(result, w, h) }
+                .addOnSuccessListener { result -> parse(result) }
+                .addOnFailureListener { e ->
+                    GameState.ocrStatus = "OCR fail: ${e.message}"
+                }
                 .addOnCompleteListener {
                     busy = false
                     if (!scaled.isRecycled) scaled.recycle()
                 }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             busy = false
+            GameState.ocrStatus = "อ่านภาพ fail: ${e.message}"
         } finally {
             img.close()
         }
     }
 
-    private fun parse(result: com.google.mlkit.vision.text.Text, sw: Int, sh: Int) {
+    private fun parse(result: com.google.mlkit.vision.text.Text) {
         val s = GameState
-        s.lastOcrText = result.text
+        val full = result.text
+        s.lastOcrText = full
 
-        val distances = ArrayList<Pair<Float, Float>>()
-        val elevations = ArrayList<Float>()
+        val ydItems = ArrayList<Pair<Float, Float>>() // value, cy
+        val elevItems = ArrayList<Float>()
         var clubName: String? = null
-        var clubMax: Float? = null
-        var windCandidate: Float? = null
+        var clubBottom: Float? = null
+        var windNum: Float? = null
 
         for (block in result.textBlocks) {
             for (line in block.lines) {
                 val text = line.text.trim()
-                val bb = line.boundingBox
-                val cx = if (bb != null) (bb.left + bb.right) / 2f / sw else 0.5f
-                val cy = if (bb != null) (bb.top + bb.bottom) / 2f / sh else 0.5f
+                val bb = line.boundingBox ?: continue
+                val cx = (bb.left + bb.right) / 2f / s.screenW
+                val cy = (bb.top + bb.bottom) / 2f / s.screenH
 
                 RE_YD.matcher(text).let { m ->
                     while (m.find()) {
                         val v = m.group(1)?.toFloatOrNull() ?: continue
-                        if (cy < 0.45f && cx in 0.25f..0.75f && v > 10f) {
-                            distances.add(v to cy)
-                        } else if (cy > 0.55f && cx < 0.35f && v >= 30f) {
-                            clubMax = v
+                        if (v > 5f) {
+                            // เก็บค่าที่อยู่โซนบนกลางจอ (ระยะเป้าหมาย / ระยะไม้)
+                            if (cy < 0.45f && cx in 0.25f..0.75f) {
+                                ydItems.add(v to cy)
+                            }
+                            // โซนซ้ายล่าง (ระยะเต็มไม้)
+                            if (cy > 0.6f && cx < 0.35f) {
+                                clubBottom = v
+                            }
                         }
                     }
                 }
@@ -174,59 +216,56 @@ class ScreenCaptureService : Service() {
                 RE_M.matcher(text).let { m ->
                     while (m.find()) {
                         val v = m.group(1)?.toFloatOrNull() ?: continue
-                        if (cy < 0.35f && cx in 0.25f..0.75f && abs(v) < 50f) {
-                            elevations.add(v)
-                        } else if (cy > 0.7f && cx > 0.75f && v in 0.5f..20f) {
-                            windCandidate = v
+                        if (cy < 0.4f && cx in 0.25f..0.75f && abs(v) < 80f) {
+                            elevItems.add(v)
+                        } else if (cy > 0.65f && cx > 0.75f && v in 0.5f..25f) {
+                            windNum = v
                         }
                     }
                 }
 
                 RE_CLUB.matcher(text).let { m ->
-                    if (m.find() && cy > 0.55f && cx < 0.35f) {
-                        val num = m.group(1) ?: ""
-                        val suit = m.group(2)?.uppercase() ?: ""
-                        clubName = num + suit
-                    }
-                }
-
-                if (windCandidate == null && cy > 0.65f && cx < 0.2f) {
-                    RE_PURE_NUM.matcher(text).let { m ->
-                        if (m.find()) {
-                            val v = m.group(1)?.toFloatOrNull()
-                            if (v != null && v in 1f..20f) windCandidate = v
-                        }
+                    if (m.find() && cy > 0.6f && cx < 0.35f) {
+                        clubName = (m.group(1) ?: "") + (m.group(2)?.uppercase() ?: "")
                     }
                 }
             }
         }
 
-        if (distances.isNotEmpty()) {
-            distances.sortBy { it.second }
-            s.targetDistanceYd = distances.first().first
+        // ระยะบนจอ: ตัวบนสุดคือระยะไม้ (163.00y) ตัวถัดมาคือเป้าหมาย (159.85y)
+        if (ydItems.isNotEmpty()) {
+            ydItems.sortBy { it.second }
+            if (ydItems.size >= 2) {
+                s.clubMaxYd = ydItems[0].first
+                s.targetDistanceYd = ydItems[1].first
+            } else {
+                s.targetDistanceYd = ydItems[0].first
+            }
         }
 
-        if (elevations.isNotEmpty()) {
-            s.elevationM = elevations.minByOrNull { abs(it) } ?: s.elevationM
+        if (clubBottom != null) s.clubMaxYd = clubBottom
+        if (elevItems.isNotEmpty()) {
+            s.elevationM = elevItems.minByOrNull { abs(it) } ?: s.elevationM
         }
-
         clubName?.let { s.clubName = it }
-        clubMax?.let { s.clubMaxYd = it }
-        windCandidate?.let { s.windSpeed = it }
+        windNum?.let { s.windSpeed = it }
+
+        s.ocrStatus = "OCR OK | D=%.2f S=%.2f W=%.1f".format(
+            s.targetDistanceYd, s.elevationM, s.windSpeed
+        )
     }
 
     private fun stopCapture() {
-        virtualDisplay?.release()
-        virtualDisplay = null
-        imageReader?.close()
-        imageReader = null
-        projection?.stop()
-        projection = null
+        virtualDisplay?.release(); virtualDisplay = null
+        imageReader?.close(); imageReader = null
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        displayManager?.unregisterDisplayListener(displayListener)
         stopCapture()
+        projection?.stop()
+        projection = null
         recognizer.close()
         super.onDestroy()
     }
