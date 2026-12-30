@@ -6,7 +6,6 @@ import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
-import android.view.ContextThemeWrapper
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.os.Handler
@@ -18,8 +17,6 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
-import kotlin.math.min
-import kotlin.math.max
 
 class OverlayService : Service() {
 
@@ -118,7 +115,7 @@ class OverlayService : Service() {
 
         root.addView(row(
             makeBtn("W+1") { GameState.windSpeed += 1f },
-            makeBtn("W-1") { GameState.windSpeed = max(0f, GameState.windSpeed - 1f) },
+            makeBtn("W-1") { GameState.windSpeed = maxOf(0f, GameState.windSpeed - 1f) },
             makeBtn("A+45") { GameState.windAngleDeg = (GameState.windAngleDeg + 45f) % 360f },
             makeBtn("A-45") { GameState.windAngleDeg = (GameState.windAngleDeg - 45f + 360f) % 360f }
         ))
@@ -189,7 +186,6 @@ class OverlayService : Service() {
             super.onDraw(canvas)
             val r = ShotCalculator.compute() ?: return
 
-            // Ball & Pin markers
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 6f
 
@@ -199,7 +195,6 @@ class OverlayService : Service() {
             paint.color = Color.rgb(255, 255, 0)
             canvas.drawCircle(r.pinX, r.pinY, 14f, paint)
 
-            // Parabolic trajectory (dashed cyan)
             paint.strokeWidth = 5f
             paint.pathEffect = DashPathEffect(floatArrayOf(16f, 10f), 0f)
             paint.color = Color.argb(230, 0, 220, 255)
@@ -208,17 +203,14 @@ class OverlayService : Service() {
             }
             paint.pathEffect = null
 
-            // Aim line (red)
             paint.color = Color.argb(230, 255, 60, 60)
             canvas.drawLine(r.ballX, r.ballY, r.aimEndX, r.aimEndY, paint)
 
-            // Landing target crosshair (orange)
             paint.color = Color.rgb(255, 150, 0)
             canvas.drawCircle(r.landX, r.landY, 22f, paint)
             canvas.drawLine(r.landX - 40, r.landY, r.landX + 40, r.landY, paint)
             canvas.drawLine(r.landX, r.landY - 40, r.landX, r.landY + 40, paint)
 
-            // Power bar (left side)
             val barX = 36f
             val barY = 420f
             val barW = 34f
@@ -229,7 +221,7 @@ class OverlayService : Service() {
             canvas.drawRect(barX, barY, barX + barW, barY + barH, paint)
 
             val pct = r.powerPct.coerceIn(0f, 120f)
-            val fillH = barH * (min(pct, 100f) / 100f)
+            val fillH = barH * (minOf(pct, 100f) / 100f)
             paint.color = when {
                 pct > 100f -> Color.RED
                 pct > 90f -> Color.YELLOW
@@ -241,7 +233,6 @@ class OverlayService : Service() {
             paint.textSize = 52f
             canvas.drawText("%.1f%%".format(pct), barX + 50, barY + barH, paint)
 
-            // HUD
             paint.textSize = 38f
             canvas.drawText(
                 "ตี:%.1fy | เล็ง:%+.2fyd | แรง:%.1f%%".format(r.hitYd, r.aimOffsetYd, r.powerPct),
