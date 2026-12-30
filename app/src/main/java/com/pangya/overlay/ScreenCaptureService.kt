@@ -243,7 +243,7 @@ class ScreenCaptureService : Service() {
             }
         }
 
-        if (clubBottom != null) s.clubMaxYd = clubBottom
+        clubBottom?.let { s.clubMaxYd = it }
         if (elevItems.isNotEmpty()) {
             s.elevationM = elevItems.minByOrNull { abs(it) } ?: s.elevationM
         }
