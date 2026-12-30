@@ -28,8 +28,26 @@ object ShotCalculator {
         val headYd = (s.windSpeed * cos(rad) * s.windFactorHead).toFloat()
         val crossYd = (s.windSpeed * sin(rad) * s.windFactorCross).toFloat()
 
-        val hitYd = (s.targetDistanceYd + elevYd + headYd).coerceAtLeast(1f)
+        val cobraSubtract = s.shotType.rollingSubtractYd
+        val sideFactor = s.shotType.sideWindFactor
+
+        val hitYd = (s.targetDistanceYd + elevYd + headYd - cobraSubtract)
+            .coerceAtLeast(1f)
         val power = (hitYd / s.clubMaxYd * 100f).coerceIn(0f, 130f)
+
+        // ใช้ PhysicsEngine จำลองเพื่อดู carry จริง (สำหรับ trail)
+        val v0 = PhysicsEngine.v0ForDistance(hitYd)
+        val sim = PhysicsEngine.simulate(
+            v0Yds = v0,
+            launchAngleDeg = 45f,
+            windSpeedMps = s.windSpeed,
+            windAngleDeg = s.windAngleDeg,
+            elevationYd = elevYd,
+            groundPercent = s.groundPercent,
+            spin = s.spin,
+            curve = s.curve,
+            slope = s.slope
+        )
 
         val w = s.screenW.toFloat()
         val h = s.screenH.toFloat()
@@ -44,7 +62,8 @@ object ShotCalculator {
         val pinPx = hypot(dx, dy).coerceAtLeast(1.0)
         val yaw = atan2(dy, dx)
 
-        val offAngle = atan2(crossYd.toDouble(), s.targetDistanceYd.toDouble())
+        val aimOff = crossYd * sideFactor
+        val offAngle = atan2(aimOff.toDouble(), s.targetDistanceYd.toDouble())
         val aimAngle = yaw - offAngle
 
         val landX = (bx + cos(aimAngle) * pinPx).toFloat()
@@ -61,6 +80,6 @@ object ShotCalculator {
             arc.add(PointF(x, baseY - lift))
         }
 
-        return ShotResult(hitYd, power, crossYd, bx, by, px, py, landX, landY, aimEndX, aimEndY, arc)
+        return ShotResult(hitYd, power, aimOff, bx, by, px, py, landX, landY, aimEndX, aimEndY, arc)
     }
 }
