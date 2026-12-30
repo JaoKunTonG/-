@@ -47,7 +47,7 @@ class OverlayService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 20
-            y = 80
+            y = 60
         })
 
         val h = Handler(Looper.getMainLooper())
@@ -68,10 +68,10 @@ class OverlayService : Service() {
 
     private fun updateInfo() {
         val s = GameState
-        infoRef?.text = "D:%.2fy S:%.2fm W:%.0f@%.0f°\n%s(%.0fy)\n%s\n%s".format(
+        infoRef?.text = "D:%.2fy S:%.2fm W:%.0f@%.0f°\n%s(%s) C%.2f\nSpin:%.0f Curve:%.0f Slope:%.1f\n%s".format(
             s.targetDistanceYd, s.elevationM, s.windSpeed, s.windAngleDeg,
-            s.clubName, s.clubMaxYd,
-            s.captureStatus,
+            s.clubDef.name, s.shotType.label, s.clubDef.cValue,
+            s.spin, s.curve, s.slope,
             s.ocrStatus
         )
     }
@@ -79,9 +79,9 @@ class OverlayService : Service() {
     private fun makeBtn(label: String, onClick: () -> Unit): TextView {
         return TextView(this).apply {
             text = label
-            textSize = 12f
+            textSize = 11f
             setTextColor(Color.WHITE)
-            setPadding(24, 18, 24, 18)
+            setPadding(18, 12, 18, 12)
             setBackgroundColor(Color.rgb(40, 70, 130))
             setOnClickListener {
                 onClick()
@@ -94,12 +94,12 @@ class OverlayService : Service() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.argb(210, 0, 0, 0))
-            setPadding(14, 14, 14, 14)
+            setPadding(12, 12, 12, 12)
         }
 
         infoRef = TextView(this).apply {
             setTextColor(Color.WHITE)
-            textSize = 11f
+            textSize = 10f
             text = "กำลังเริ่ม…"
         }
         root.addView(infoRef)
@@ -111,6 +111,7 @@ class OverlayService : Service() {
             }
         }
 
+        // แถว 1: ลม
         root.addView(row(
             makeBtn("W+1") { GameState.windSpeed += 1f },
             makeBtn("W-1") { GameState.windSpeed = maxOf(0f, GameState.windSpeed - 1f) },
@@ -118,16 +119,41 @@ class OverlayService : Service() {
             makeBtn("A-45") { GameState.windAngleDeg = (GameState.windAngleDeg - 45f + 360f) % 360f }
         ))
 
+        // แถว 2: ไม้ + ช็อต
         root.addView(row(
-            makeBtn("Ball") { placeMode = "ball"; setTouchable(true) },
-            makeBtn("Pin") { placeMode = "pin"; setTouchable(true) },
+            makeBtn("ไม้↻") {
+                GameState.clubDef = ClubData.next(GameState.clubDef)
+                GameState.clubName = GameState.clubDef.name
+                GameState.clubMaxYd = GameState.clubDef.baseRange
+            },
+            makeBtn("ช็อต↻") {
+                val arr = ShotType.values()
+                val idx = arr.indexOf(GameState.shotType)
+                GameState.shotType = arr[(idx + 1) % arr.size]
+            },
             makeBtn("Auto") {
                 GameState.autoPos = true
-                GameState.ballX = -1f
-                GameState.ballY = -1f
-                GameState.pinX = -1f
-                GameState.pinY = -1f
-            },
+                GameState.ballX = -1f; GameState.ballY = -1f
+                GameState.pinX = -1f; GameState.pinY = -1f
+            }
+        ))
+
+        // แถว 3: Spin / Curve / Slope
+        root.addView(row(
+            makeBtn("Sp+") { GameState.spin += 1f },
+            makeBtn("Sp-") { GameState.spin = maxOf(-10f, GameState.spin - 1f) },
+            makeBtn("Cv+") { GameState.curve += 1f },
+            makeBtn("Cv-") { GameState.curve = maxOf(-10f, GameState.curve - 1f) }
+        ))
+
+        root.addView(row(
+            makeBtn("Sl+") { GameState.slope += 0.5f },
+            makeBtn("Sl-") { GameState.slope = maxOf(-10f, GameState.slope - 0.5f) },
+            makeBtn("Ball") { placeMode = "ball"; setTouchable(true) },
+            makeBtn("Pin") { placeMode = "pin"; setTouchable(true) }
+        ))
+
+        root.addView(row(
             makeBtn("X") { stopSelf() }
         ))
 
@@ -165,14 +191,8 @@ class OverlayService : Service() {
             if (placeMode != null && e.action == MotionEvent.ACTION_DOWN) {
                 GameState.autoPos = false
                 when (placeMode) {
-                    "ball" -> {
-                        GameState.ballX = e.x
-                        GameState.ballY = e.y
-                    }
-                    "pin" -> {
-                        GameState.pinX = e.x
-                        GameState.pinY = e.y
-                    }
+                    "ball" -> { GameState.ballX = e.x; GameState.ballY = e.y }
+                    "pin" -> { GameState.pinX = e.x; GameState.pinY = e.y }
                 }
                 placeMode = null
                 setTouchable(false)
