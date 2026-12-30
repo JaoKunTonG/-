@@ -87,7 +87,6 @@ class OverlayService : Service() {
             setOnClickListener {
                 onClick()
                 updateInfo()
-                overlay.invalidate()
             }
         }
     }
