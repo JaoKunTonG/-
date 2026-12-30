@@ -17,6 +17,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.abs
 
 class OverlayService : Service() {
 
@@ -47,7 +48,8 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 20; y = 60
+            x = 20
+            y = 60
         })
 
         val h = Handler(Looper.getMainLooper())
@@ -88,11 +90,15 @@ class OverlayService : Service() {
 
     private fun makeBtn(label: String, onClick: () -> Unit): TextView {
         return TextView(this).apply {
-            text = label; textSize = 11f
+            text = label
+            textSize = 11f
             setTextColor(Color.WHITE)
             setPadding(16, 10, 16, 10)
             setBackgroundColor(Color.rgb(40, 70, 130))
-            setOnClickListener { onClick(); updateInfo() }
+            setOnClickListener {
+                onClick()
+                updateInfo()
+            }
         }
     }
 
@@ -103,7 +109,9 @@ class OverlayService : Service() {
             setPadding(10, 10, 10, 10)
         }
         infoRef = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 10f; text = "กำลังเริ่ม…"
+            setTextColor(Color.WHITE)
+            textSize = 10f
+            text = "กำลังเริ่ม…"
         }
         root.addView(infoRef)
 
@@ -121,22 +129,33 @@ class OverlayService : Service() {
                 GameState.shotType = arr[(arr.indexOf(GameState.shotType) + 1) % arr.size]
             }
         ))
+
         root.addView(row(
             makeBtn("Sp+") { GameState.spin = (GameState.spin + 1f).coerceAtMost(10f) },
             makeBtn("Sp-") { GameState.spin = (GameState.spin - 1f).coerceAtLeast(-10f) },
             makeBtn("Cv+") { GameState.curve = (GameState.curve + 1f).coerceAtMost(10f) },
             makeBtn("Cv-") { GameState.curve = (GameState.curve - 1f).coerceAtLeast(-10f) }
         ))
+
         root.addView(row(
             makeBtn("Auto") {
                 GameState.autoPos = true
-                GameState.ballX = -1f; GameState.ballY = -1f
-                GameState.pinX = -1f; GameState.pinY = -1f
+                GameState.ballX = -1f
+                GameState.ballY = -1f
+                GameState.pinX = -1f
+                GameState.pinY = -1f
             },
-            makeBtn("Ball") { placeMode = "ball"; setTouchable(true) },
-            makeBtn("Pin") { placeMode = "pin"; setTouchable(true) },
+            makeBtn("Ball") {
+                placeMode = "ball"
+                setTouchable(true)
+            },
+            makeBtn("Pin") {
+                placeMode = "pin"
+                setTouchable(true)
+            },
             makeBtn("X") { stopSelf() }
         ))
+
         return root
     }
 
@@ -169,8 +188,14 @@ class OverlayService : Service() {
             if (placeMode != null && e.action == MotionEvent.ACTION_DOWN) {
                 GameState.autoPos = false
                 when (placeMode) {
-                    "ball" -> { GameState.ballX = e.x; GameState.ballY = e.y }
-                    "pin" -> { GameState.pinX = e.x; GameState.pinY = e.y }
+                    "ball" -> {
+                        GameState.ballX = e.x
+                        GameState.ballY = e.y
+                    }
+                    "pin" -> {
+                        GameState.pinX = e.x
+                        GameState.pinY = e.y
+                    }
                 }
                 placeMode = null
                 setTouchable(false)
@@ -210,7 +235,11 @@ class OverlayService : Service() {
             canvas.drawLine(r.landX, r.landY - 40, r.landX, r.landY + 40, paint)
 
             // แถบแรง %
-            val barX = 36f; val barY = 260f; val barW = 34f; val barH = 500f
+            val barX = 36f
+            val barY = 260f
+            val barW = 34f
+            val barH = 500f
+
             paint.style = Paint.Style.FILL
             paint.color = Color.argb(160, 0, 0, 0)
             canvas.drawRect(barX, barY, barX + barW, barY + barH, paint)
@@ -227,8 +256,12 @@ class OverlayService : Service() {
             paint.color = Color.WHITE
             paint.textSize = 44f
             canvas.drawText("%.2f%% (%.1fy)".format(pct, r.hitYd), barX + 46, barY + barH, paint)
+
             paint.textSize = 38f
-            canvas.drawText("เล็ง %.2f° %s (%.1fy)".format(abs(r.aimAngleDeg), r.aimSideText, abs(r.lateralYd)), barX + 46, barY + barH + 46, paint)
+            canvas.drawText(
+                "เล็ง %.2f° %s (%.1fy)".format(abs(r.aimAngleDeg), r.aimSideText, abs(r.lateralYd)),
+                barX + 46, barY + barH + 46, paint
+            )
         }
     }
 }
