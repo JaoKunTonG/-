@@ -4,11 +4,11 @@ object GameState {
     var screenW: Int = 2400
     var screenH: Int = 1080
 
-    var targetDistanceYd: Float = 159.85f
-    var elevationM: Float = 1.82f
+    var targetDistanceYd: Float = 0f
+    var elevationM: Float = 0f
     var clubDef: ClubDef = ClubData.find("1W") ?: ClubData.clubs[0]
-    var clubName: String = "2I"
-    var clubMaxYd: Float = 163f
+    var clubName: String = ""
+    var clubMaxYd: Float = 0f
 
     var shotType: ShotType = ShotType.NORMAL
     var spin: Float = 0f
@@ -16,7 +16,7 @@ object GameState {
     var slope: Float = 0f
     var groundPercent: Float = 100f
 
-    var windSpeed: Float = 6f
+    var windSpeed: Float = 0f
     var windAngleDeg: Float = 0f
 
     var windFactorHead: Float = 1.00f
