@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
+import android.view.ContextThemeWrapper
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.os.Handler
