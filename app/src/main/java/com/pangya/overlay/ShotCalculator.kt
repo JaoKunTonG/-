@@ -19,7 +19,6 @@ data class ShotResult(
 )
 
 object ShotCalculator {
-
     fun compute(): ShotResult? {
         val s = GameState
         if (!s.hasData()) return null
@@ -32,10 +31,13 @@ object ShotCalculator {
         val hitYd = (s.targetDistanceYd + elevYd + headYd).coerceAtLeast(1f)
         val power = (hitYd / s.clubMaxYd * 100f).coerceIn(0f, 130f)
 
-        val bx = if (s.autoPos || s.ballX < 0f) s.screenW * 0.5f else s.ballX
-        val by = if (s.autoPos || s.ballY < 0f) s.screenH * 0.72f else s.ballY
-        val px = if (s.autoPos || s.pinX < 0f) s.screenW * 0.5f else s.pinX
-        val py = if (s.autoPos || s.pinY < 0f) s.screenH * 0.16f else s.pinY
+        val w = s.screenW.toFloat()
+        val h = s.screenH.toFloat()
+
+        val bx = if (s.autoPos || s.ballX < 0f) w * 0.5f else s.ballX
+        val by = if (s.autoPos || s.ballY < 0f) h * 0.78f else s.ballY
+        val px = if (s.autoPos || s.pinX < 0f) w * 0.5f else s.pinX
+        val py = if (s.autoPos || s.pinY < 0f) h * 0.18f else s.pinY
 
         val dx = (px - bx).toDouble()
         val dy = (py - by).toDouble()
@@ -51,28 +53,14 @@ object ShotCalculator {
         val aimEndY = (by + sin(aimAngle) * pinPx * 1.15).toFloat()
 
         val arc = ArrayList<PointF>(25)
-        val steps = 24
-        for (i in 0..steps) {
-            val t = i.toFloat() / steps.toFloat()
+        for (i in 0..24) {
+            val t = i / 24f
             val x = bx + (landX - bx) * t
             val baseY = by + (landY - by) * t
             val lift = sin(t * Math.PI).toFloat() * 55f
             arc.add(PointF(x, baseY - lift))
         }
 
-        return ShotResult(
-            hitYd = hitYd,
-            powerPct = power,
-            aimOffsetYd = crossYd,
-            ballX = bx,
-            ballY = by,
-            pinX = px,
-            pinY = py,
-            landX = landX,
-            landY = landY,
-            aimEndX = aimEndX,
-            aimEndY = aimEndY,
-            arc = arc
-        )
+        return ShotResult(hitYd, power, crossYd, bx, by, px, py, landX, landY, aimEndX, aimEndY, arc)
     }
 }
